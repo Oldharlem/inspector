@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import {
   buildOAuthConnectionState,
   hasPersistedOAuthServerState,
+  isAccessTokenProvablyUnexpired,
+  isAccessTokenUsable,
   isServerOAuthConfigured,
   protocolFromOAuthConfig,
 } from "@inspector/core/auth/connection-state.js";
@@ -255,5 +257,70 @@ describe("buildOAuthConnectionState", () => {
       }),
     });
     expect(state.ema).not.toHaveProperty("idToken");
+  });
+});
+
+function base64Url(value: string): string {
+  return btoa(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** Unsigned JWT carrying only `exp` (epoch seconds) — enough for expiry checks. */
+function jwtWithExp(expSec: number): string {
+  return `${base64Url(JSON.stringify({ alg: "RS256" }))}.${base64Url(
+    JSON.stringify({ exp: expSec }),
+  )}.sig`;
+}
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+describe("isAccessTokenProvablyUnexpired", () => {
+  it("returns true for a JWT whose exp is in the future", () => {
+    expect(
+      isAccessTokenProvablyUnexpired({
+        access_token: jwtWithExp(nowSec() + 3600),
+        token_type: "Bearer",
+      }),
+    ).toBe(true);
+  });
+
+  it("returns false for a JWT whose exp has passed", () => {
+    expect(
+      isAccessTokenProvablyUnexpired({
+        access_token: jwtWithExp(nowSec() - 60),
+        token_type: "Bearer",
+      }),
+    ).toBe(false);
+  });
+
+  it("returns false inside the expiry skew window", () => {
+    expect(
+      isAccessTokenProvablyUnexpired({
+        access_token: jwtWithExp(nowSec() + 30),
+        token_type: "Bearer",
+      }),
+    ).toBe(false);
+  });
+
+  it("returns false for an opaque token, which isAccessTokenUsable accepts", () => {
+    const tokens = {
+      access_token: "opaque-token",
+      token_type: "Bearer",
+      expires_in: 900,
+    };
+
+    // The whole point of the predicate: storage cannot prove an opaque token is
+    // still alive, so a resource-server rejection must not be second-guessed.
+    expect(isAccessTokenUsable(tokens)).toBe(true);
+    expect(isAccessTokenProvablyUnexpired(tokens)).toBe(false);
+  });
+
+  it("returns false when there is no access token", () => {
+    expect(isAccessTokenProvablyUnexpired(undefined)).toBe(false);
+    expect(
+      isAccessTokenProvablyUnexpired({
+        access_token: "",
+        token_type: "Bearer",
+      }),
+    ).toBe(false);
   });
 });

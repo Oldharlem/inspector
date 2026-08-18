@@ -5,7 +5,7 @@ import type {
 import type { EnterpriseManagedAuthIdpConfig } from "../client/types.js";
 import { getEmaIdpLoginState, normalizeIdpIssuer } from "./ema/idpSession.js";
 import { idpOAuthStorageKey } from "./ema/storage.js";
-import { isJwtExpired } from "./ema/jwt.js";
+import { isJwtExpired, jwtExpiresAtMs } from "./ema/jwt.js";
 import type { OAuthStorage } from "./storage.js";
 import type {
   AuthProtocol,
@@ -27,6 +27,29 @@ export interface BuildOAuthConnectionStateParams {
 /** True when persisted tokens include a non-expired access token (JWT exp when parseable). */
 export function isAccessTokenUsable(tokens: OAuthTokens | undefined): boolean {
   if (!tokens?.access_token) return false;
+  return !isJwtExpired(tokens.access_token);
+}
+
+/**
+ * True when the access token is *provably* unexpired: a JWT whose `exp` is
+ * still in the future (same 60s skew as {@link isJwtExpired}).
+ *
+ * What separates this from {@link isAccessTokenUsable} is the reading of an
+ * unknown expiry. Storage holds no absolute expiry for an opaque token —
+ * `expires_in` is a lifetime relative to an issuance instant that is never
+ * recorded — so `isAccessTokenUsable` treats "no parseable `exp`" as usable.
+ * That is the right default for *displaying* authorization state, and the
+ * wrong one once a resource server has rejected the credential: absence of
+ * local evidence must not outvote the server's own verdict. Callers weighing a
+ * 401 challenge use this predicate, so an opaque token falls through to
+ * re-authorization instead of being replayed until the user manually clears
+ * stored OAuth state.
+ */
+export function isAccessTokenProvablyUnexpired(
+  tokens: OAuthTokens | undefined,
+): boolean {
+  if (!tokens?.access_token) return false;
+  if (jwtExpiresAtMs(tokens.access_token) === undefined) return false;
   return !isJwtExpired(tokens.access_token);
 }
 

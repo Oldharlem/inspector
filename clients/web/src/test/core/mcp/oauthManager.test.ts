@@ -95,6 +95,17 @@ function createMockParams(
  * Storage typed accessor for casting the mock storage's methods in tests.
  */
 type MockStorage = Record<string, ReturnType<typeof vi.fn>>;
+function base64Url(value: string): string {
+  return btoa(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** Unsigned JWT carrying only `exp` (epoch seconds) — enough for expiry checks. */
+function jwtWithExp(offsetSec: number): string {
+  return `${base64Url(JSON.stringify({ alg: "RS256" }))}.${base64Url(
+    JSON.stringify({ exp: Math.floor(Date.now() / 1000) + offsetSec }),
+  )}.sig`;
+}
+
 function storageOf(params: OAuthManagerParams): MockStorage {
   return params.initialConfig.storage as unknown as MockStorage;
 }
@@ -988,10 +999,10 @@ describe("OAuthManager", () => {
       ).toBe(false);
     });
 
-    it("returns true for token_expired when a usable access token exists", async () => {
+    it("returns true for token_expired when the stored JWT is provably unexpired", async () => {
       const params = createMockParams();
       storageOf(params).getTokens.mockResolvedValue({
-        access_token: "tok",
+        access_token: jwtWithExp(3600),
         token_type: "Bearer",
       });
       const manager = new OAuthManager(params);
@@ -999,6 +1010,38 @@ describe("OAuthManager", () => {
       expect(
         await manager.checkAuthChallengeSatisfied({ reason: "token_expired" }),
       ).toBe(true);
+    });
+
+    it("returns false for token_expired when the stored JWT has expired", async () => {
+      const params = createMockParams();
+      storageOf(params).getTokens.mockResolvedValue({
+        access_token: jwtWithExp(-60),
+        token_type: "Bearer",
+      });
+      const manager = new OAuthManager(params);
+
+      expect(
+        await manager.checkAuthChallengeSatisfied({ reason: "token_expired" }),
+      ).toBe(false);
+    });
+
+    it("returns false for token_expired when the stored token is opaque", async () => {
+      // Regression: an opaque token has no locally verifiable expiry, so the
+      // resource server's `token_expired` verdict must stand. Answering `true`
+      // here made callers reconnect with the dead token instead of
+      // re-authorizing, leaving the user stuck until stored OAuth state was
+      // cleared by hand.
+      const params = createMockParams();
+      storageOf(params).getTokens.mockResolvedValue({
+        access_token: "opaque-token",
+        token_type: "Bearer",
+        expires_in: 900,
+      });
+      const manager = new OAuthManager(params);
+
+      expect(
+        await manager.checkAuthChallengeSatisfied({ reason: "token_expired" }),
+      ).toBe(false);
     });
 
     it("returns false for invalid_token even when a locally valid token exists", async () => {
